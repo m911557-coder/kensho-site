@@ -216,7 +216,7 @@ function directionMultiplier(deg) {
   return 1.0 // 南北寄りの沿岸風は中立
 }
 
-function evaluate(daily, hourly) {
+function evaluate(daily, hourly, seaTempToday) {
   const pastWind = daily.wind_speed_10m_max.slice(0, TODAY_IDX)
   const pastDates = daily.time.slice(0, TODAY_IDX)
   const pastDirs = daily.wind_direction_10m_dominant.slice(0, TODAY_IDX)
@@ -268,7 +268,10 @@ function evaluate(daily, hourly) {
     else if (month === 7 || month === 10) seasonScore = 5
   }
 
-  const score = Math.round(Math.max(0, Math.min(100, seasonScore + windScore + calmBonus + rainScore + disturbancePenalty)))
+  // 水温が低い時期は点数を下げる（lib/kushio.ts の seaTempFactor と同じ）
+  const seaFactor = seaTempFactor(seaTempToday, month)
+  const raw = Math.max(0, Math.min(100, seasonScore + windScore + calmBonus + rainScore + disturbancePenalty))
+  const score = Math.round(raw * seaFactor)
   let level = '低'
   if (score >= 45) level = '高'
   else if (score >= 20) level = '中'
@@ -281,6 +284,35 @@ function evaluate(daily, hourly) {
     score, level, maxWind, maxWindDate, maxWindDir, daysAgo, windNote,
     todayWind, eveningWind, rain3, calmBonus, nextWind, nextDir,
   }
+}
+
+// 海面水温（今日の日平均）。ガザミは適水温20〜25℃で、18℃以下になると餌を食べなくなり
+// 沖の深場へ移る。冬は季節風で「強風→凪」が頻繁に揃うため、補正が無いと
+// 水温が低くカニもいない時期に毎日通知が届いてしまう。
+async function fetchSeaTempToday(retried = false) {
+  try {
+    const url = 'https://marine-api.open-meteo.com/v1/marine?latitude=34.65&longitude=136.65&hourly=sea_surface_temperature&timezone=Asia%2FTokyo&forecast_days=1'
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) })
+    if (!res.ok) throw new Error(`marine ${res.status}`)
+    const j = await res.json()
+    const v = j.hourly.sea_surface_temperature.filter((x) => x != null)
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null
+  } catch {
+    if (!retried) {
+      await new Promise((r) => setTimeout(r, 1500))
+      return fetchSeaTempToday(true)
+    }
+    return null
+  }
+}
+
+// 20℃以上は補正なし、18℃以下は0、その間は直線で下げる。
+// 水温が取れない時は暦で代用（12〜4月は0、水温が下がり始める11月は半分、5〜10月は補正なし）
+function seaTempFactor(temp, month) {
+  if (temp == null) return month >= 12 || month <= 4 ? 0 : month === 11 ? 0.5 : 1
+  if (temp >= 20) return 1
+  if (temp <= 18) return 0
+  return (temp - 18) / 2
 }
 
 function buildSubject(results) {
@@ -296,11 +328,14 @@ async function main() {
   const todayStr = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().split('T')[0]
   console.log(`===== 苦潮チェック開始 ${todayStr} =====`)
 
+  const seaTempToday = await fetchSeaTempToday()
+  console.log(`海面水温: ${seaTempToday != null ? seaTempToday.toFixed(1) + '℃' : '取得できず（暦で代用）'}`)
+
   const results = []
   for (const loc of LOCATIONS) {
     try {
       const { daily, hourly } = await fetchWeather(loc.lat, loc.lon)
-      const evalResult = evaluate(daily, hourly)
+      const evalResult = evaluate(daily, hourly, seaTempToday)
       results.push({ name: loc.name, ...evalResult })
       console.log(`${loc.name}: ${evalResult.level}（${evalResult.score}点）`)
     } catch (e) {

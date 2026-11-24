@@ -1,6 +1,6 @@
 import { supabase } from '@/lib/supabase'
 import { fetchRecentHourly } from '@/lib/amedas'
-import { directionMultiplier, recencyWeight, type LocationResultWithHistory } from '@/lib/kushio'
+import { directionMultiplier, recencyWeight, seaTempFactor, type LocationResultWithHistory } from '@/lib/kushio'
 
 // ────────────────────────────────────────────────────────────────
 // 気象庁アメダスの実測で作る「実験中」の2つ目の点数。通知には使わない。
@@ -112,7 +112,14 @@ function evening(o: Obs, d: string): number | null {
 export type JmaDay = { date: string; score: number | null; level: '低' | '中' | '高' | null }
 export type JmaInfo = { station: string; days: JmaDay[] }
 
-function scoreDay(o: Obs, stKey: string, d: string, today: string, omEvening: number | null): JmaDay {
+function scoreDay(
+  o: Obs,
+  stKey: string,
+  d: string,
+  today: string,
+  omEvening: number | null,
+  seaTemp: Record<string, number>
+): JmaDay {
   const empty: JmaDay = { date: d, score: null, level: null }
   const T = STATIONS[stKey].t
   const base = (w: number) => (w >= T.t3 ? 35 : w >= T.t2 ? 25 : w >= T.t1 ? 10 : 0)
@@ -146,7 +153,9 @@ function scoreDay(o: Obs, stKey: string, d: string, today: string, omEvening: nu
   const month = parseInt(d.split('-')[1], 10)
   const season = best > 0 || rain > 0 ? (month === 8 || month === 9 ? 10 : month === 7 || month === 10 ? 5 : 0) : 0
 
-  const score = Math.round(Math.max(0, Math.min(100, season + best + calm + rain + penalty)))
+  // 水温が低い時期は点数を下げる（今の点数と同じ補正）
+  const factor = seaTempFactor(seaTemp[d] ?? null, month)
+  const score = Math.round(Math.max(0, Math.min(100, season + best + calm + rain + penalty)) * factor)
   return { date: d, score, level: score >= 45 ? '高' : score >= 20 ? '中' : '低' }
 }
 
@@ -154,7 +163,8 @@ function scoreDay(o: Obs, stKey: string, d: string, today: string, omEvening: nu
 export async function computeJma(
   todayStr: string,
   results: LocationResultWithHistory[],
-  fresh = true
+  fresh = true,
+  seaTemp: Record<string, number> = {}
 ): Promise<Map<string, JmaInfo>> {
   const out = new Map<string, JmaInfo>()
   try {
@@ -166,7 +176,7 @@ export async function computeJma(
       const o = obs.get(k)
       if (!o) continue
       const days: JmaDay[] = []
-      for (let n = 6; n >= 0; n--) days.push(scoreDay(o, k, addDay(todayStr, -n), todayStr, r.eveningWind))
+      for (let n = 6; n >= 0; n--) days.push(scoreDay(o, k, addDay(todayStr, -n), todayStr, r.eveningWind, seaTemp))
       out.set(r.name, { station: STATIONS[k].name, days })
     }
   } catch {

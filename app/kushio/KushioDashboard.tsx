@@ -223,6 +223,19 @@ export default function KushioDashboard({ initial }: { initial: ApiResponse }) {
           <p className="text-center text-red-500 text-xs">更新に失敗しました。時間をおいて再度お試しください。</p>
         )}
 
+        <p
+          className={`text-center text-[12px] rounded-xl py-2 px-3 ${
+            data.sea.factor < 1 ? 'bg-amber-50 text-amber-700' : 'bg-white text-gray-500'
+          }`}
+        >
+          海面水温 {data.sea.temp != null ? `${data.sea.temp.toFixed(1)}℃` : '不明'}
+          {data.sea.factor <= 0
+            ? '：水温が低くカニは沖へ移る時期のため、点数は0に補正しています'
+            : data.sea.factor < 1
+              ? '：水温が下がってきたため、点数を下げて補正しています'
+              : '（20℃以上は補正なし）'}
+        </p>
+
         <AmedasPanel stations={amedas} error={amedasError} />
 
         {data.results.length === 0 && (

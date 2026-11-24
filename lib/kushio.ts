@@ -194,9 +194,49 @@ export function windSide(deg: number | null | undefined): 'offshore' | 'onshore'
   return 'along'
 }
 
+// 海面水温（日平均）。ガザミは適水温が20〜25℃で、18℃以下になると餌を食べなくなり、
+// 秋の冷え込みで沖の深場へ移る（山口県の栽培てびき等）。さらに水温が下がると
+// 成層が崩れて貧酸素水塊もできなくなる。冬は季節風で「強風→凪」が頻繁に揃うため、
+// 補正が無いと水温が低くカニもいない時期に高得点が出てしまう
+// （2025/11〜2026/3の天気で採点すると、松名瀬は「高」が月11〜22日出た）。
+// 伊勢湾の実績での検証は無く、20℃/18℃の線は上記の一般的な目安。
+export type SeaTemp = Map<string, number>
+
+export async function fetchSeaTemp(pastDays: number, retried = false): Promise<SeaTemp | null> {
+  try {
+    const url = `https://marine-api.open-meteo.com/v1/marine?latitude=34.65&longitude=136.65&hourly=sea_surface_temperature&timezone=Asia%2FTokyo&past_days=${pastDays}&forecast_days=${FORECAST_DAYS}`
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) })
+    if (!res.ok) throw new Error(`marine ${res.status}`)
+    const j = await res.json()
+    const acc = new Map<string, number[]>()
+    j.hourly.time.forEach((t: string, i: number) => {
+      const v = j.hourly.sea_surface_temperature[i]
+      if (v != null) acc.set(t.slice(0, 10), [...(acc.get(t.slice(0, 10)) ?? []), v])
+    })
+    return new Map([...acc].map(([d, a]) => [d, a.reduce((x, y) => x + y, 0) / a.length]))
+  } catch {
+    if (!retried) {
+      await new Promise((r) => setTimeout(r, 1500))
+      return fetchSeaTemp(pastDays, true)
+    }
+    return null
+  }
+}
+
+// 20℃以上は補正なし、18℃以下は0、その間は直線で下げる。
+// 水温が取れない時は暦で代用する（12〜4月は0、水温が下がり始める11月は半分、5〜10月は補正なし）。
+export function seaTempFactor(temp: number | null | undefined, month: number): number {
+  if (temp == null) return month >= 12 || month <= 4 ? 0 : month === 11 ? 0.5 : 1
+  if (temp >= 20) return 1
+  if (temp <= 18) return 0
+  return (temp - 18) / 2
+}
+
 export type EvalResult = {
   date: string
   score: number
+  seaTemp: number | null
+  seaFactor: number
   level: '低' | '中' | '高'
   maxWind: number
   maxWindDate: string
@@ -211,7 +251,12 @@ export type EvalResult = {
   nextDir: string
 }
 
-export function evaluate(daily: DailyData, hourly: HourlyData, todayIdx: number = TODAY_IDX): EvalResult {
+export function evaluate(
+  daily: DailyData,
+  hourly: HourlyData,
+  todayIdx: number = TODAY_IDX,
+  seaTemp: SeaTemp | null = null
+): EvalResult {
   const pastWind = daily.wind_speed_10m_max.slice(todayIdx - PAST_DAYS, todayIdx)
   const pastDates = daily.time.slice(todayIdx - PAST_DAYS, todayIdx)
   const pastDirs = daily.wind_direction_10m_dominant.slice(todayIdx - PAST_DAYS, todayIdx)
@@ -261,7 +306,10 @@ export function evaluate(daily: DailyData, hourly: HourlyData, todayIdx: number 
     else if (month === 7 || month === 10) seasonScore = 5
   }
 
-  const score = Math.round(Math.max(0, Math.min(100, seasonScore + windScore + calmBonus + rainScore + disturbancePenalty)))
+  const sst = seaTemp?.get(todayStr) ?? null
+  const seaFactor = seaTempFactor(sst, month)
+  const raw = Math.max(0, Math.min(100, seasonScore + windScore + calmBonus + rainScore + disturbancePenalty))
+  const score = Math.round(raw * seaFactor)
   let level: '低' | '中' | '高' = '低'
   if (score >= 45) level = '高'
   else if (score >= 20) level = '中'
@@ -270,7 +318,7 @@ export function evaluate(daily: DailyData, hourly: HourlyData, todayIdx: number 
   const nextDir = toCompass(daily.wind_direction_10m_dominant[todayIdx + 1])
 
   return {
-    date: todayStr, score, level, maxWind, maxWindDate, maxWindDir, daysAgo, windNote,
+    date: todayStr, score, seaTemp: sst, seaFactor, level, maxWind, maxWindDate, maxWindDir, daysAgo, windNote,
     todayWind, eveningWind, rain3, calmBonus, nextWind, nextDir,
   }
 }
@@ -279,10 +327,11 @@ export type LocationResult = EvalResult & { name: string }
 
 export async function evaluateAllLocations(): Promise<{ todayStr: string; results: LocationResult[] }> {
   const results: LocationResult[] = []
+  const seaTemp = await fetchSeaTemp(PAST_DAYS)
   for (const loc of LOCATIONS) {
     try {
       const { daily, hourly } = await fetchWeather(loc.lat, loc.lon)
-      const evalResult = evaluate(daily, hourly)
+      const evalResult = evaluate(daily, hourly, TODAY_IDX, seaTemp)
       results.push({ name: loc.name, ...evalResult })
     } catch {
       // 取得失敗した地点はスキップ
@@ -303,21 +352,26 @@ export type LocationResultWithHistory = LocationResult & { history: HistoryDay[]
 
 // 現在値に加えて、過去HISTORY_DAYS日分（今日を含む）のスコア推移と
 // FORECAST_VIEW_DAYS日分の予報スコアも返す
-export async function evaluateAllLocationsWithHistory(): Promise<{ todayStr: string; results: LocationResultWithHistory[] }> {
+export async function evaluateAllLocationsWithHistory(): Promise<{
+  todayStr: string
+  results: LocationResultWithHistory[]
+  seaTemp: Record<string, number>
+}> {
   const results: LocationResultWithHistory[] = []
+  const seaTemp = await fetchSeaTemp(HISTORY_PAST_DAYS)
   for (const loc of LOCATIONS) {
     try {
       const { daily, hourly } = await fetchWeather(loc.lat, loc.lon, HISTORY_PAST_DAYS)
       const todayIdx = HISTORY_PAST_DAYS
-      const current = evaluate(daily, hourly, todayIdx)
+      const current = evaluate(daily, hourly, todayIdx, seaTemp)
       const history: HistoryDay[] = []
       for (let idx = todayIdx - (HISTORY_DAYS - 1); idx <= todayIdx; idx++) {
-        const r = evaluate(daily, hourly, idx)
+        const r = evaluate(daily, hourly, idx, seaTemp)
         history.push({ date: r.date, score: r.score, level: r.level })
       }
       const forecast: HistoryDay[] = []
       for (let idx = todayIdx + 1; idx <= todayIdx + FORECAST_VIEW_DAYS; idx++) {
-        const r = evaluate(daily, hourly, idx)
+        const r = evaluate(daily, hourly, idx, seaTemp)
         forecast.push({ date: r.date, score: r.score, level: r.level })
       }
       results.push({ name: loc.name, ...current, history, forecast })
@@ -327,5 +381,5 @@ export async function evaluateAllLocationsWithHistory(): Promise<{ todayStr: str
   }
   results.sort((a, b) => b.score - a.score)
   const todayStr = new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().split('T')[0]
-  return { todayStr, results }
+  return { todayStr, results, seaTemp: Object.fromEntries(seaTemp ?? []) }
 }
