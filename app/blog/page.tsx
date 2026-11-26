@@ -5,6 +5,14 @@ export const metadata = {
 
 const posts = [
   {
+    slug: 'tuesday-campaign-start',
+    title: 'LINE懸賞は火曜日に始まることが多い？当サイトの記録で調べてみました',
+    description: '主な大量当選キャンペーンの開始日と、当サイトに集まった懸賞の記録から、応募開始の曜日の傾向を調べました。',
+    date: '2026年11月',
+    emoji: '📅',
+    category: 'データ',
+  },
+  {
     slug: 'convenience-coupon-guide',
     title: 'LINE懸賞の「コンビニ無料引換クーポン」とは？応募から引換までの流れと注意点',
     description: 'ビールやお茶が当たるコンビニ無料引換クーポン懸賞の応募の流れ・引換方法・見落としやすい注意点をまとめました。',
