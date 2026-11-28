@@ -5,6 +5,14 @@ export const metadata = {
 
 const posts = [
   {
+    slug: 'won-kirin-good-ale',
+    title: '【当選報告】キリンビール グッドエールがLINE懸賞で当たりました！',
+    description: 'キリングッドエール350ml缶の無料引換クーポンがLINE懸賞で当選！当選の経緯と引き換えの注意点をご紹介します。',
+    date: '2026年11月',
+    emoji: '🍺',
+    category: '当選報告',
+  },
+  {
     slug: 'tuesday-campaign-start',
     title: 'LINE懸賞は火曜日に始まることが多い？当サイトの記録で調べてみました',
     description: '主な大量当選キャンペーンの開始日と、当サイトに集まった懸賞の記録から、応募開始の曜日の傾向を調べました。',
